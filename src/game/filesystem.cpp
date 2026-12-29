@@ -570,11 +570,11 @@ struct FsNodeFilesystem : FsNodeImp {
   }
 
   std::unique_ptr<io::Writer> TryToWriter() override {
-    FILE* f = fopen(path.c_str(), "wbe");
+    FILE* f = fopen(path.c_str(), "wb");
     if (!f) {
       // Try to create directories
       CreateDirectories(path);
-      f = fopen(path.c_str(), "wbe");
+      f = fopen(path.c_str(), "wb");
       if (!f) {
         return nullptr;
       }
