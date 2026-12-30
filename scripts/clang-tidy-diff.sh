@@ -28,10 +28,15 @@ if [ ! -f "${build_dir}/compile_commands.json" ]; then
 	exit 1
 fi
 
-# Both Ubuntu and Homebrew (after `brew link llvm`) put a clang-tidy-diff
-# wrapper on PATH alongside clang-tidy itself.
+# Homebrew (after `brew link llvm`) and Ubuntu up to 24.04 put an unversioned
+# clang-tidy-diff wrapper on PATH alongside clang-tidy itself. Ubuntu 26.04
+# only ships clang-tidy-diff-<major>.py, so also try the name matching the
+# clang-tidy on PATH.
+tidy_major=$(clang-tidy --version 2>/dev/null \
+	| sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' | head -n1) || true
 diff_cmd=""
-for cmd in clang-tidy-diff clang-tidy-diff.py; do
+for cmd in clang-tidy-diff clang-tidy-diff.py \
+	${tidy_major:+"clang-tidy-diff-${tidy_major}.py"}; do
 	if command -v "$cmd" >/dev/null 2>&1; then
 		diff_cmd="$cmd"
 		break

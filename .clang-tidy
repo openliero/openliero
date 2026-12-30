@@ -222,6 +222,11 @@ CheckOptions:
     value: 'true'
   - key: 'readability-redundant-access-specifiers.CheckFirstDeclaration'
     value: 'true'
+# clang-tidy 21 extended misc-const-correctness to pointees (`T*` ->
+# `T const*`). Keep the check to values and references, as in earlier
+# versions; the pointee suggestions flag e.g. `FILE*` handles.
+  - key: 'misc-const-correctness.WarnPointersAsPointers'
+    value: 'false'
 # Identifier naming: Google C++ Style. Cereal ADL hooks (serialize,
 # save, load, save_minimal, load_minimal) are carved out by regex —
 # they are looked up by name via ADL, so renaming them would silently

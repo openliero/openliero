@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdint>
+#include <utility>
 
 #include "game/common.hpp"
 #include "game/gfx.hpp"
@@ -451,6 +452,6 @@ TEST_CASE("spectator-resize: freeze-restore must not shrink renderer bmp",
 
   // ScaleDraw reads at y*pitch for y in [0, render_res_y), so pitch must
   // equal render_res_x to stay in bounds.
-  REQUIRE(renderer.bmp.pitch == static_cast<unsigned int>(renderer.render_res_x));
+  REQUIRE(std::cmp_equal(renderer.bmp.pitch, renderer.render_res_x));
   REQUIRE(renderer.bmp.h == renderer.render_res_y);
 }
