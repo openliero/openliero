@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <utility>
 
 #include "game.hpp"
 #include "level.hpp"
@@ -330,7 +331,7 @@ TEST_CASE("Dirty-cell tracking: sparse save, correct restore", "[snapshot][rollb
   game.SaveSnapshotFast(snap_a);
   REQUIRE(snap_a.level_data[static_cast<std::size_t>(kIdx)] == kNewMat);
   for (std::size_t i = 0; i < kCells; ++i) {
-    if (static_cast<int>(i) != kIdx) {
+    if (std::cmp_not_equal(i, kIdx)) {
       REQUIRE(snap_a.level_data[i] == initial_data[i]);
     }
   }
@@ -339,7 +340,7 @@ TEST_CASE("Dirty-cell tracking: sparse save, correct restore", "[snapshot][rollb
   // first-save value of 1.
   REQUIRE(snap_a.level_display_valid[static_cast<std::size_t>(kIdx)] == 0);
   for (std::size_t i = 0; i < kCells; ++i) {
-    if (static_cast<int>(i) != kIdx) {
+    if (std::cmp_not_equal(i, kIdx)) {
       REQUIRE(snap_a.level_display_valid[i] == 1);
     }
   }
@@ -350,7 +351,7 @@ TEST_CASE("Dirty-cell tracking: sparse save, correct restore", "[snapshot][rollb
   game.SaveSnapshotFast(snap_c);
   REQUIRE(snap_c.level_data[static_cast<std::size_t>(kIdx)] == kNewMat);
   for (std::size_t i = 0; i < kCells; ++i) {
-    if (static_cast<int>(i) != kIdx) {
+    if (std::cmp_not_equal(i, kIdx)) {
       REQUIRE(snap_c.level_data[i] == initial_data[i]);
     }
   }
