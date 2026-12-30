@@ -59,7 +59,7 @@ int main(int argc, char* argv[]) try {
   std::string const kTcDir = argv[1];
   std::string const kReplayPath = argv[2];
   bool const kSpectator = argc > 3 && argv[3][0] == 's';
-  std::FILE* dump = argc > 4 ? std::fopen(argv[4], "wbe") : nullptr;
+  std::FILE* dump = argc > 4 ? std::fopen(argv[4], "wb") : nullptr;
 
   PrecomputeTables();
   auto common = std::make_shared<Common>();

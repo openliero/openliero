@@ -107,9 +107,13 @@
 #   actionable signal. Genuine "ignored return" bugs (fopen, fclose,
 #   scanf, ...) are caught by the same family check
 #   `bugprone-unused-return-value`, which stays enabled.
+# * android-cloexec-fopen: asks for `fopen(..., "wbe")`. The `e` flag is a
+#   glibc/bionic extension; the Windows CRT rejects it through the invalid
+#   parameter handler and ends the process, so no file could be saved there.
 Checks: "*,\
   -google-readability-todo,\
   -altera-*,\
+  -android-cloexec-fopen,\
   -abseil-*,\
   -boost-*,\
   -cert-err33-c,\
