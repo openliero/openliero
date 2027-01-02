@@ -28,6 +28,12 @@ namespace rollback {
 // tolerance at 70 fps.
 constexpr int kMaxRollback = 7;
 
+// Most inputs a single batch can carry. Batches normally cover the last
+// kMaxRollback + 1 frames and grow only while the peer is missing older
+// ones. The stall guards keep a sender within about 30 frames of the last
+// input its peer received, so this leaves ample room.
+constexpr int kMaxInputBatch = 64;
+
 enum class RemoteState : uint8_t {
   kPredicted,
   kConfirmed,

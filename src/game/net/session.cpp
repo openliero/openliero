@@ -59,10 +59,12 @@ void NetSession::WireActiveController() {
   rollback_->SetInputCallbacks([this](uint8_t generation, uint32_t base_frame, uint8_t count,
                                       uint8_t const* inputs, uint32_t local_frame) {
     // localDelta = simFrame - baseFrame at send time. Encoded as
-    // uint8_t; range guaranteed by the controller's K-wide window.
+    // uint8_t; range guaranteed by the controller's input window.
     auto const kLocalDelta = static_cast<uint8_t>(local_frame - base_frame);
-    transport_.SendInputBatch(generation, base_frame, count, kLocalDelta, inputs);
+    int32_t const kReceivedThrough = rollbackPtr_ ? rollbackPtr_->ReceivedThrough() : -1;
+    transport_.SendInputBatch(generation, base_frame, count, kLocalDelta, kReceivedThrough, inputs);
   });
+  rollback_->SetInputAcksEnabled(/*enabled=*/true);
   rollback_->SetChecksumCallback(checksum_cb);
   rollback_->SetPauseCallbacks(pause_cb, resume_cb);
   rollback_->SetEndMatchCallback(end_match_cb);
@@ -286,16 +288,18 @@ void NetSession::OnHandshake(uint32_t seed, uint32_t /*settings_hash*/) {
 }
 
 void NetSession::OnRemoteInputBatch(uint8_t generation, uint32_t base_frame, uint8_t count,
-                                    uint8_t const* inputs, uint32_t remote_local_frame) {
+                                    uint8_t const* inputs, uint32_t remote_local_frame,
+                                    int32_t received_through) {
   if (rollbackPtr_) {
     rollbackPtr_->InjectRemoteBatch(generation, base_frame, count, inputs, remote_local_frame);
+    rollbackPtr_->AckLocalInputs(generation, received_through);
     return;
   }
 
   if (prePlayingInputBatches_.size() >= kMaxPrePlayingBatches) {
     return;
   }
-  if (count > rollback::kMaxRollback + 1) {
+  if (count > rollback::kMaxInputBatch) {
     return;
   }
   PendingInputBatch b{};
@@ -426,8 +430,9 @@ void NetSession::WireCallbacks() {
     Fail("DIFFERENT GAME VERSIONS", /*linger_ms=*/500);
   };
   transport_.on_remote_input_batch = [this](uint8_t generation, uint32_t base_frame, uint8_t count,
-                                            uint8_t const* inputs, uint32_t remote_local_frame) {
-    OnRemoteInputBatch(generation, base_frame, count, inputs, remote_local_frame);
+                                            uint8_t const* inputs, uint32_t remote_local_frame,
+                                            int32_t received_through) {
+    OnRemoteInputBatch(generation, base_frame, count, inputs, remote_local_frame, received_through);
   };
   transport_.on_player_info = [this](const NetTransport::PlayerInfo& info) { OnPlayerInfo(info); };
   transport_.on_match_settings = [this](const NetTransport::MatchSettingsData& data) {

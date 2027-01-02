@@ -117,7 +117,8 @@ struct NetSession {
   void OnRematchReady(bool ready);
   void OnRematchLevel(bool random_level, std::string level_file);
   void OnRemoteInputBatch(uint8_t generation, uint32_t base_frame, uint8_t count,
-                          uint8_t const* inputs, uint32_t remote_local_frame);
+                          uint8_t const* inputs, uint32_t remote_local_frame,
+                          int32_t received_through);
   void OnTcInfo(uint32_t hash, const std::string& name);
   void OnTcResponse(bool need_data);
   void OnTcData(const void* data, size_t len);
@@ -220,7 +221,7 @@ struct NetSession {
     uint8_t generation;
     uint32_t base_frame;
     uint8_t count;
-    std::array<uint8_t, rollback::kMaxRollback + 1> inputs;
+    std::array<uint8_t, rollback::kMaxInputBatch> inputs;
     uint32_t remote_local_frame;
   };
   static constexpr size_t kMaxPrePlayingBatches = 256;

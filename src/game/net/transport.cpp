@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "../profiling.hpp"
+#include "../rollback/buffer.hpp"
 
 #define ENET_IMPLEMENTATION
 #include <enet.h>
@@ -29,6 +30,9 @@ static int32_t ReadI32(const uint8_t* p) {
   std::memcpy(&v, p, 4);
   return v;
 }
+
+// [type:1][gen:1][baseFrame:4][count:1][localDelta:1][receivedThrough:4]
+static constexpr size_t kInputBatchHeaderSize = 12;
 
 static constexpr int kNumChannels = 3;
 static constexpr int kChannelReliable = 0;
@@ -329,23 +333,26 @@ bool NetTransport::Poll() {
               break;
             case kPacketInputBatch:
               // [type:1][gen:1][baseFrame:u32 LE][count:u8][localDelta:u8]
-              // [input[count]:u8]. Validate that localDelta is in range
+              // [receivedThrough:i32 LE][input[count]:u8]. Validate that localDelta is in range
               // (< count) and that the payload length matches count
               // exactly — anything else is malformed or a version drift.
-              if (kLen >= 8 && on_remote_input_batch) {
+              if (kLen >= kInputBatchHeaderSize && on_remote_input_batch) {
                 uint8_t const kGen = data[1];
                 uint32_t base_frame = 0;
                 std::memcpy(&base_frame, data + 2, 4);
                 uint8_t const kCount = data[6];
                 uint8_t const kLocalDelta = data[7];
-                if (kCount == 0 || kLen != size_t{8} + kCount) {
+                int32_t const kReceivedThrough = ReadI32(data + 8);
+                if (kCount == 0 || kCount > rollback::kMaxInputBatch ||
+                    kLen != kInputBatchHeaderSize + kCount) {
                   break;
                 }
                 if (kLocalDelta >= kCount) {
                   break;
                 }
                 uint32_t const kRemoteLocalFrame = base_frame + kLocalDelta;
-                on_remote_input_batch(kGen, base_frame, kCount, data + 8, kRemoteLocalFrame);
+                on_remote_input_batch(kGen, base_frame, kCount, data + kInputBatchHeaderSize,
+                                      kRemoteLocalFrame, kReceivedThrough);
               }
               break;
             case kPacketHandshake:
@@ -537,27 +544,27 @@ void NetTransport::SendInput(uint32_t frame, uint8_t input) {
 }
 
 void NetTransport::SendInputBatch(uint8_t generation, uint32_t base_frame, uint8_t count,
-                                  uint8_t local_delta, uint8_t const* inputs) {
+                                  uint8_t local_delta, int32_t received_through,
+                                  uint8_t const* inputs) {
   if (!peer_ || count == 0 || local_delta >= count) {
     return;
   }
-  // Cap to a defensive maximum so a misuse can't blow the stack
-  // buffer. Rollback uses count = kMaxRollback + 1 (= 8); accept
-  // anything up to 64 for headroom.
-  static constexpr uint8_t kMaxCount = 64;
+  // Cap to a defensive maximum so a misuse can't blow the stack buffer.
+  static constexpr uint8_t kMaxCount = rollback::kMaxInputBatch;
   if (count > kMaxCount) {
     return;
   }
 
-  uint8_t buf[8 + kMaxCount];
+  uint8_t buf[kInputBatchHeaderSize + kMaxCount];
   buf[0] = kPacketInputBatch;
   buf[1] = generation;
   std::memcpy(buf + 2, &base_frame, 4);
   buf[6] = count;
   buf[7] = local_delta;
-  std::memcpy(buf + 8, inputs, count);
+  WriteI32(buf + 8, received_through);
+  std::memcpy(buf + kInputBatchHeaderSize, inputs, count);
 
-  size_t const kLen = size_t{8} + count;
+  size_t const kLen = kInputBatchHeaderSize + count;
   // UNSEQUENCED, not 0: sequenced-discard would drop an older batch
   // delivered after a newer one. injectRemoteInput already dedups.
   ENetPacket* packet = enet_packet_create(buf, kLen, ENET_PACKET_FLAG_UNSEQUENCED);

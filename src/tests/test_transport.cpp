@@ -356,8 +356,10 @@ TEST_CASE("Transport delivers rollback input batches", "[transport][rollback]") 
   uint32_t rx_local_frame = 0xFFFFFFFF;
   std::vector<uint8_t> rx_inputs;
   uint8_t rx_gen = 0xFF;
+  int32_t rx_received_through = 0;
   host.on_remote_input_batch = [&](uint8_t gen, uint32_t bf, uint8_t c, uint8_t const* in,
-                                   uint32_t lf) {
+                                   uint32_t lf, int32_t received_through) {
+    rx_received_through = received_through;
     rx_gen = gen;
     rx_base_frame = bf;
     rx_count = c;
@@ -367,7 +369,7 @@ TEST_CASE("Transport delivers rollback input batches", "[transport][rollback]") 
 
   uint8_t inputs[8] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
   // baseFrame = 100, localDelta = 5, so remoteLocalFrame = 105.
-  client.SendInputBatch(0, 100, 8, 5, inputs);
+  client.SendInputBatch(0, 100, 8, 5, /*received_through=*/97, inputs);
 
   deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
   while (rx_base_frame == 0xFFFFFFFF && std::chrono::steady_clock::now() < deadline) {
@@ -379,6 +381,7 @@ TEST_CASE("Transport delivers rollback input batches", "[transport][rollback]") 
   REQUIRE(rx_gen == 0);
   REQUIRE(rx_base_frame == 100);
   REQUIRE(rx_count == 8);
+  REQUIRE(rx_received_through == 97);
   REQUIRE(rx_local_frame == 105);
   REQUIRE(rx_inputs.size() == 8);
   for (int i = 0; i < 8; ++i) {

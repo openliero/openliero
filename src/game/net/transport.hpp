@@ -28,7 +28,8 @@ struct NetTransport {
   //     (previously 6-bit VGA values).
   // v7: level map blob includes display layer (display_data/display_valid).
   // v8: level map blob includes anim layer (argb_ramps/display_anim).
-  // v9: PlayerInfo carries the worm's starting health.
+  // v9: PlayerInfo carries the worm's starting health; input batches carry an
+  //     acknowledgement and can be longer than kMaxRollback + 1.
   static constexpr uint8_t kProtocolVersion = 9;
 
   // Wire sizes for hand-serialized structs (no compiler padding).
@@ -138,9 +139,10 @@ struct NetTransport {
   // `simFrame - baseFrame` at send time (range [0, count - 1]).
   // `generation` is the sender's phase generation; receivers drop
   // older generations. Unreliable-sequenced; receiver dedups against
-  // confirmed frames.
+  // confirmed frames. `received_through` acknowledges the peer's inputs (see
+  // RollbackController::ReceivedThrough).
   void SendInputBatch(uint8_t generation, uint32_t base_frame, uint8_t count, uint8_t local_delta,
-                      uint8_t const* inputs);
+                      int32_t received_through, uint8_t const* inputs);
   void SendChecksum(uint8_t generation, uint32_t frame, uint32_t checksum);
   void SendHandshake(uint32_t seed, uint32_t settings_hash);
   void SendPlayerInfo(const PlayerInfo& info);
@@ -169,7 +171,7 @@ struct NetTransport {
   // frame-advantage tracking. `inputs` is valid only for the duration
   // of the callback; copy if you need to keep it.
   std::function<void(uint8_t generation, uint32_t base_frame, uint8_t count, uint8_t const* inputs,
-                     uint32_t remote_local_frame)>
+                     uint32_t remote_local_frame, int32_t received_through)>
       on_remote_input_batch;
   std::function<void(uint32_t seed, uint32_t settings_hash)> on_handshake;
   // The peer's handshake carried a different kProtocolVersion; on_handshake

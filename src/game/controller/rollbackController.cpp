@@ -231,25 +231,59 @@ void RollbackController::SetInputCallbacks(InputBatchSendCallback send) {
   sendInputBatch_ = std::move(send);
 }
 
+RollbackController::InputWindow RollbackController::BuildInputWindow(uint32_t newest_frame,
+                                                                     uint32_t local_frame) const {
+  constexpr auto kK = static_cast<uint32_t>(rollback::kMaxRollback + 1);
+  constexpr auto kMaxBatch = static_cast<uint32_t>(rollback::kMaxInputBatch);
+  InputWindow w{};
+  w.generation = generation_;
+  w.base_frame = newest_frame + 1U < kK ? 0 : newest_frame - (kK - 1U);
+  if (inputAcksEnabled_) {
+    w.base_frame = std::min(w.base_frame, static_cast<uint32_t>(peerReceivedThrough_ + 1));
+  }
+  // If the window ever had to be cut, the oldest inputs are the ones the peer
+  // is blocked on.
+  w.count = static_cast<uint8_t>(std::min(newest_frame - w.base_frame + 1U, kMaxBatch));
+  for (uint8_t i = 0; i < w.count; ++i) {
+    w.inputs[i] = localInputs_[(w.base_frame + i) % kInputBufferSize];
+  }
+  // The wire format requires local_frame to lie within the window.
+  w.local_frame = std::min(local_frame, w.base_frame + w.count - 1U);
+  return w;
+}
+
 void RollbackController::SendInputWindow(uint32_t newest_frame, uint32_t local_frame) {
   if (!sendInputBatch_) {
     return;
   }
-  constexpr auto kK = static_cast<uint8_t>(rollback::kMaxRollback + 1);
-  uint8_t count = 0;
-  uint32_t base_frame = 0;
-  if (newest_frame + 1U < kK) {
-    count = static_cast<uint8_t>(newest_frame + 1U);
-    base_frame = 0;
-  } else {
-    count = kK;
-    base_frame = newest_frame - (kK - 1U);
+  auto const kSend = [this](InputWindow const& w) {
+    sendInputBatch_(w.generation, w.base_frame, w.count, w.inputs.data(), w.local_frame);
+  };
+  if (resendPreviousGeneration_) {
+    kSend(previousGenerationWindow_);
   }
-  std::array<uint8_t, kK> window{};
-  for (uint8_t i = 0; i < count; ++i) {
-    window[i] = localInputs_[(base_frame + i) % kInputBufferSize];
+  kSend(BuildInputWindow(newest_frame, local_frame));
+}
+
+int32_t RollbackController::ReceivedThrough() const {
+  int32_t through = confirmedSimFrame_;
+  // The bound only matters if every slot is set, which a real peer cannot do.
+  for (uint32_t i = 0; i < kInputBufferSize; ++i) {
+    if (!remoteInputReady_[static_cast<uint32_t>(through + 1) % kInputBufferSize]) {
+      break;
+    }
+    ++through;
   }
-  sendInputBatch_(generation_, base_frame, count, window.data(), local_frame);
+  return through;
+}
+
+void RollbackController::AckLocalInputs(uint8_t generation, int32_t received_through) {
+  // Ignore acknowledgements for inputs that were never sent.
+  if (generation != generation_ || !lastSentFrameValid_ ||
+      std::cmp_greater(received_through, lastSentFrame_)) {
+    return;
+  }
+  peerReceivedThrough_ = std::max(peerReceivedThrough_, received_through);
 }
 
 void RollbackController::InjectRemoteBatch(uint8_t generation, uint32_t base_frame, uint8_t count,
@@ -258,6 +292,7 @@ void RollbackController::InjectRemoteBatch(uint8_t generation, uint32_t base_fra
   // buffered until our own phase transition fires (replayed in
   // resetForGamePhase). Older or further-future packets are unrecoverable.
   if (generation == generation_) {
+    resendPreviousGeneration_ = false;
     for (uint8_t i = 0; i < count; ++i) {
       InjectRemoteInput(base_frame + i, inputs[i]);
     }
@@ -268,7 +303,7 @@ void RollbackController::InjectRemoteBatch(uint8_t generation, uint32_t base_fra
     return;
   }
 
-  if (generation == static_cast<uint8_t>(generation_ + 1) && count <= kMaxPendingFutureBatches) {
+  if (generation == static_cast<uint8_t>(generation_ + 1) && count <= rollback::kMaxInputBatch) {
     if (pendingFutureCount_ < kMaxPendingFutureBatches) {
       auto& slot = pendingFutureBatches_[pendingFutureCount_++];
       slot.base_frame = base_frame;
@@ -609,6 +644,12 @@ void RollbackController::LoadWeaponSelectSnap(WeaponSelectSnap const& snap) {
 }
 
 void RollbackController::ResetForGamePhase() {
+  if (inputAcksEnabled_ && lastSentFrameValid_) {
+    previousGenerationWindow_ = BuildInputWindow(lastSentFrame_, simFrame_);
+    resendPreviousGeneration_ = true;
+  }
+  peerReceivedThrough_ = -1;
+
   localInputs_.fill(0);
   remoteInputs_.fill(0);
   remoteInputReady_.fill(false);
@@ -1087,10 +1128,10 @@ void RollbackController::AdvanceSimulation() {
     lastSentFrameValid_ = true;
   }
 
-  // Emit the last K = kMaxRollback + 1 local inputs as a redundant
-  // batch every tick. The redundancy covers single dropped packets
-  // without a retransmit RTT. Send continues even when stalled below so
-  // the remote peer can promote out of its own stall.
+  // Emit the last K = kMaxRollback + 1 local inputs (more if the peer
+  // has not acknowledged older ones) as a redundant batch every tick.
+  // The redundancy covers single dropped packets without a retransmit RTT. Send continues even when
+  // stalled below so the remote peer can promote out of its own stall.
   SendInputWindow(kInputFrame, simFrame_);
 
   // Walk confirmedSimFrame_+1 .. simFrame-1 in order: promote slots whose
