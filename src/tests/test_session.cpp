@@ -5,10 +5,13 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <string>
 #include <thread>
 #include <utility>
 
+#include "fileSelectorState.hpp"
 #include "game.hpp"
+#include "gfx.hpp"
 #include "math.hpp"
 #include "net/session.hpp"
 #include "net/tcArchive.hpp"
@@ -337,6 +340,73 @@ TEST_CASE("NetSession TC sync skips transfer when hashes match", "[session][tc]"
   REQUIRE(kReady);
   // TC should NOT have been reloaded (same hash → skip)
   REQUIRE_FALSE(tc_reloaded);
+}
+
+// Settings with their own WormSettings, as two separate machines would have.
+static std::shared_ptr<Settings> CloneSettings(Settings const& src) {
+  auto copy = std::make_shared<Settings>(src);
+  for (auto& ws : copy->worm_settings) {
+    ws = std::make_shared<WormSettings>(*ws);
+  }
+  return copy;
+}
+
+static void ConnectAndPlay(NetSession& host, NetSession& client) {
+  REQUIRE(host.HostGame(0));
+  REQUIRE(client.JoinGame("127.0.0.1", host.Transport().ListeningPort()));
+  REQUIRE(PollUntil(host, client, [&]() {
+    return host.State() == NetSession::kPlaying && client.State() == NetSession::kPlaying;
+  }));
+}
+
+// Only the top UI state is updated, so the picker has to keep the session
+// alive itself or the peer times out while the host browses.
+TEST_CASE("Level picker keeps the rematch session serviced", "[session]") {
+  struct Picker : FileSelectorState {
+    explicit Picker(Common& common) : FileSelectorState("") {
+      selector_ = std::make_unique<FileSelector>(common);
+      selector_->Fill(FsNode("data"), [](std::string const&, std::string const&) { return true; });
+      selector_->SetFolder(selector_->root_node);
+    }
+    bool OnSelected(FileNode* /*node*/) override { return true; }
+  };
+
+  SessionFixture const kF;
+  auto const kSettingsHost = CloneSettings(*kF.settings);
+  auto const kSettingsClient = CloneSettings(*kF.settings);
+  gfx.common = kF.common;
+  gfx.settings = kSettingsHost;
+  gfx.net_session = std::make_unique<NetSession>(kF.common, kSettingsHost, kF.tc_root);
+  NetSession& host = *gfx.net_session;
+  NetSession client(kF.common, kSettingsClient, kF.tc_root);
+  ConnectAndPlay(host, client);
+  auto const kHostController = host.ReleaseController();
+  auto const kClientController = client.ReleaseController();
+  host.EnterRematch();
+  client.EnterRematch();
+
+  Picker picker(*kF.common);
+  picker.gfx = &gfx;
+  client.ToggleReady();
+  for (int i = 0; i < 500 && !host.RemoteReady(); ++i) {
+    client.Update();
+    REQUIRE(picker.Update());
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(host.RemoteReady());
+
+  // Once the peer is gone the picker closes so RematchState can report it.
+  client.Disconnect();
+  bool open = true;
+  for (int i = 0; i < 500 && open; ++i) {
+    open = picker.Update();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK_FALSE(open);
+
+  gfx.net_session.reset();
+  gfx.settings.reset();
+  gfx.common.reset();
 }
 
 TEST_CASE("NetTransport protocol version is 8 for anim blob", "[session][anim-layer]") {

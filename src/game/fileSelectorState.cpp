@@ -10,6 +10,7 @@
 #include "level.hpp"
 #include "menu/mainMenu.hpp"
 #include "mixer/player.hpp"
+#include "net/session.hpp"
 #include "settings.hpp"
 #include "text.hpp"
 
@@ -23,6 +24,16 @@ FileSelectorState::FileSelectorState(std::string title) : title_(std::move(title
 void FileSelectorState::HandleEvent(SDL_Event& ev) { gfx->ProcessEvent(ev); }
 
 bool FileSelectorState::Update() {
+  // Only the top state is updated, so a picker opened from the rematch screen
+  // has to service the session itself or the peer times out. Close as soon as
+  // the session leaves the rematch lobby; RematchState handles what follows.
+  if (gfx->net_session) {
+    gfx->net_session->Update();
+    if (gfx->net_session->State() != NetSession::kRematch) {
+      return false;
+    }
+  }
+
   if (done_) {
     return false;
   }
