@@ -32,11 +32,7 @@ struct AckedPair {
   using Drop = std::function<bool(int tick, int from, uint8_t generation)>;
 
   explicit AckedPair(bool skip_weapon_select, uint32_t input_delay)
-      : pair(rollback_test::MakeRollbackPair({.lives = 1000, .health = 100})),
-        peers{
-            pair.a.get(),
-            pair.b.get(),
-        } {
+      : pair(rollback_test::MakeRollbackPair({.lives = 1000, .health = 100})) {
     for (int p = 0; p < 2; ++p) {
       RollbackController& self = *peers[p];
       self.SetSkipWeaponSelection(skip_weapon_select);
@@ -105,7 +101,7 @@ struct AckedPair {
   }
 
   rollback_test::RollbackPair pair;
-  RollbackController* peers[2];
+  RollbackController* peers[2]{pair.a.get(), pair.b.get()};
   Drop drop;
   int latency[2] = {1, 1};  // ticks, indexed by sender
   int jitter = 0;           // extra random delay, 0..jitter ticks
