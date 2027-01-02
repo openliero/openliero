@@ -172,6 +172,9 @@ struct NetTransport {
                      uint32_t remote_local_frame)>
       on_remote_input_batch;
   std::function<void(uint32_t seed, uint32_t settings_hash)> on_handshake;
+  // The peer's handshake carried a different kProtocolVersion; on_handshake
+  // is not called for it.
+  std::function<void()> on_version_mismatch;
   std::function<void(uint8_t generation, uint32_t frame, uint32_t checksum)> on_checksum;
   std::function<void(const PlayerInfo& info)> on_player_info;
   std::function<void(const MatchSettingsData& data)> on_match_settings;

@@ -54,6 +54,9 @@ struct NetSession {
 
   SessionState State() const { return sessionState_; }
 
+  // Why the session entered kFailed, for display. Empty if unknown.
+  std::string const& FailureReason() const { return failureReason_; }
+
   RollbackController* Rollback() { return rollbackPtr_; }
 
   // Release ownership of the controller (for handing to Gfx). The
@@ -97,6 +100,10 @@ struct NetSession {
   NetTransport& Transport() { return transport_; }
 
  private:
+  // Give up on the session: Update() enters kFailed once `linger_ms` has
+  // passed, or earlier if the peer goes away first.
+  void Fail(std::string reason, uint64_t linger_ms = 0);
+
   void OnConnected();
   void OnDisconnected();
   void OnHandshake(uint32_t seed, uint32_t settings_hash);
@@ -152,6 +159,9 @@ struct NetSession {
   std::shared_ptr<Settings> settings_;
 
   struct RollbackController* rollbackPtr_{nullptr};  // non-owning
+
+  std::string failureReason_;
+  uint64_t failAtMs_{0};
 
   uint32_t gameSeed_{0};
   uint32_t localSettingsHash_{0};

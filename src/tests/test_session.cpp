@@ -10,6 +10,8 @@
 #include <thread>
 #include <utility>
 
+#include <enet.h>
+
 #include "fileSelectorState.hpp"
 #include "game.hpp"
 #include "gfx.hpp"
@@ -473,6 +475,35 @@ TEST_CASE("Level picker keeps the rematch session serviced", "[session]") {
   gfx.net_session.reset();
   gfx.settings.reset();
   gfx.common.reset();
+}
+
+// Both sides have to learn why: a build that just tore the connection down
+// would leave the peer with an unexplained disconnect.
+TEST_CASE("NetSession fails with a reason on a protocol version mismatch", "[session]") {
+  SessionFixture const kF;
+  NetSession host(kF.common, kF.settings, kF.tc_root);
+  REQUIRE(host.HostGame(0));
+
+  NetTransport peer;
+  bool peer_got_handshake = false;
+  peer.on_handshake = [&](uint32_t, uint32_t) { peer_got_handshake = true; };
+  peer.on_connected = [&]() {
+    // A handshake from a different build: [type][version][seed:4][hash:4].
+    uint8_t const kPacket[10] = {NetTransport::kPacketHandshake,
+                                 NetTransport::kProtocolVersion + 1};
+    enet_peer_send(&peer.EnetHost()->peers[0], 0,
+                   enet_packet_create(kPacket, sizeof(kPacket), ENET_PACKET_FLAG_RELIABLE));
+  };
+  REQUIRE(peer.Connect("127.0.0.1", host.Transport().ListeningPort()));
+
+  for (int i = 0; i < 3000 && host.State() != NetSession::kFailed; ++i) {
+    host.Update();
+    peer.Poll();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(host.State() == NetSession::kFailed);
+  CHECK(host.FailureReason() == "DIFFERENT GAME VERSIONS");
+  CHECK(peer_got_handshake);
 }
 
 TEST_CASE("NetTransport protocol version is 9 for player health", "[session][anim-layer]") {

@@ -7,9 +7,11 @@
 #include <cstring>
 #include <ctime>
 #include <iterator>
+#include <utility>
 
 #include "../profiling.hpp"
 #include "memoryFs.hpp"
+#include "netutil.hpp"
 #include "tcArchive.hpp"
 
 NetSession::NetSession(std::shared_ptr<Common> common, std::shared_ptr<Settings> settings,
@@ -147,6 +149,14 @@ void NetSession::Update() {
 
   transport_.Poll();
 
+  // Takes precedence over a disconnect: the reason is what the user needs.
+  if (!failureReason_.empty()) {
+    if (netutil::NowMs() >= failAtMs_ || transport_.CurrentState() != NetTransport::kConnected) {
+      sessionState_ = kFailed;
+    }
+    return;
+  }
+
   if (transport_.CurrentState() == NetTransport::kFailed) {
     sessionState_ = kFailed;
     return;
@@ -156,6 +166,15 @@ void NetSession::Update() {
     sessionState_ = kDisconnected;
     return;
   }
+}
+
+void NetSession::Fail(std::string reason, uint64_t linger_ms) {
+  if (!failureReason_.empty()) {
+    return;
+  }
+  std::fprintf(stderr, "[session] failed: %s\n", reason.c_str());
+  failureReason_ = std::move(reason);
+  failAtMs_ = netutil::NowMs() + linger_ms;
 }
 
 void NetSession::Disconnect() {
@@ -176,6 +195,7 @@ void NetSession::Disconnect() {
   remoteReady_ = false;
   receivedMapData_.clear();
   prePlayingInputBatches_.clear();
+  failureReason_.clear();
 
   // Restore client's original TC if it was changed during the session
   if (role_ == kClient && tcMemFs_) {
@@ -395,6 +415,11 @@ void NetSession::WireCallbacks() {
   transport_.on_connected = [this]() { OnConnected(); };
   transport_.on_disconnected = [this]() { OnDisconnected(); };
   transport_.on_handshake = [this](uint32_t seed, uint32_t hash) { OnHandshake(seed, hash); };
+  transport_.on_version_mismatch = [this]() {
+    // Stay connected briefly so our own handshake reaches the peer and it can
+    // report the same thing instead of an unexplained disconnect.
+    Fail("DIFFERENT GAME VERSIONS", /*linger_ms=*/500);
+  };
   transport_.on_remote_input_batch = [this](uint8_t generation, uint32_t base_frame, uint8_t count,
                                             uint8_t const* inputs, uint32_t remote_local_frame) {
     OnRemoteInputBatch(generation, base_frame, count, inputs, remote_local_frame);

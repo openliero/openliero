@@ -388,9 +388,8 @@ TEST_CASE("Transport delivers rollback input batches", "[transport][rollback]") 
 
 // The handshake carries kProtocolVersion. A peer that sends a
 // mismatched version (raw-byte spoof, simulating an old or future
-// build) must NOT see its handshake delivered. Silent drop is
-// intentional — the session-level timeout surfaces it as a normal
-// connection failure.
+// build) must NOT see its handshake delivered. NetSession turns
+// on_version_mismatch into a visible failure; see test_session.cpp.
 TEST_CASE("Transport rejects handshake with wrong protocol version", "[transport][rollback]") {
   NetTransport host;
   REQUIRE(host.Host(0));

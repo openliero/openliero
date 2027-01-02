@@ -352,16 +352,16 @@ bool NetTransport::Poll() {
               // [type:1][version:1][seed:4][hash:4] = 10 B.
               if (kLen == 10 && on_handshake) {
                 if (data[1] != kProtocolVersion) {
-                  // Loud on stderr: a silent drop here surfaces as the
-                  // session sitting in Handshaking forever, which is
-                  // hard to attribute to a version mismatch. Surface
-                  // the actual cause so mixed-version test setups are
-                  // diagnosable immediately.
+                  // Name both versions on stderr; the UI only says that
+                  // they differ.
                   std::fprintf(stderr,
                                "[transport] handshake protocol version mismatch: peer=%u local=%u "
                                "— peers must be on the same build\n",
                                static_cast<unsigned>(data[1]),
                                static_cast<unsigned>(kProtocolVersion));
+                  if (on_version_mismatch) {
+                    on_version_mismatch();
+                  }
                   break;
                 }
                 uint32_t seed = 0;
