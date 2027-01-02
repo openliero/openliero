@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <iterator>
 #include <utility>
 
@@ -197,9 +198,13 @@ void NetSession::Disconnect() {
   prePlayingInputBatches_.clear();
   failureReason_.clear();
 
-  // Restore client's original TC if it was changed during the session
-  if (role_ == kClient && tcMemFs_) {
+  // Restore client's original TC if it was changed during the session. The
+  // name changes as soon as the host announces its TC, so it has to be put
+  // back even if the data never arrived.
+  if (role_ == kClient) {
     settings_->tc = originalTcName_;
+  }
+  if (role_ == kClient && tcMemFs_) {
     if (on_tc_reloaded) {
       on_tc_reloaded(originalCommon_);
     }
@@ -487,14 +492,18 @@ void NetSession::OnTcData(const void* data, size_t len) {
     return;
   }
 
+  static constexpr char const* kTcFailure = "COULD NOT LOAD HOST'S TC";
+
   // Reject oversized TC data
   static constexpr size_t kMaxTcData = 50 * 1024 * 1024;  // 50 MB
   if (len > kMaxTcData) {
+    Fail(kTcFailure);
     return;
   }
 
   auto files = tc_archive::Unpack(static_cast<const uint8_t*>(data), len);
   if (files.empty()) {
+    Fail(kTcFailure);
     return;
   }
 
@@ -504,12 +513,18 @@ void NetSession::OnTcData(const void* data, size_t len) {
     mem_fs->files[file.name] = std::move(file.data);
   }
 
-  // Keep the MemoryFs alive by storing it in the session
-  tcMemFs_ = mem_fs;
-
   // Reload Common from the in-memory TC
   auto new_common = std::make_shared<Common>();
-  new_common->load(mem_fs->Root());
+  try {
+    new_common->load(mem_fs->Root());
+  } catch (std::exception const& e) {
+    std::fprintf(stderr, "[session] host's TC failed to load: %s\n", e.what());
+    Fail(kTcFailure);
+    return;
+  }
+
+  // Keep the MemoryFs alive by storing it in the session
+  tcMemFs_ = mem_fs;
 
   common_ = new_common;
 

@@ -506,6 +506,37 @@ TEST_CASE("NetSession fails with a reason on a protocol version mismatch", "[ses
   CHECK(peer_got_handshake);
 }
 
+TEST_CASE("NetSession client fails cleanly when the host's TC is unusable", "[session][tc]") {
+  SessionFixture const kF;
+  auto const kSettings = CloneSettings(*kF.settings);
+  std::string const kOriginalTc = kSettings->tc;
+
+  // Not an archive at all, and a valid archive without a tc.cfg.
+  std::vector<uint8_t> const kGarbage(64, 0xAB);
+  std::vector<uint8_t> const kNoConfig = {0, 12, 0, 0, 0, 1, 0, 0, 0, 1, 0, 'a', 1, 0, 0, 0, 'b'};
+  auto const kArchive = GENERATE_COPY(kGarbage, kNoConfig);
+
+  NetTransport host;
+  REQUIRE(host.Host(0));
+  host.on_connected = [&]() {
+    host.SendTcInfo(0x12345678, "other-tc");
+    host.SendTcData(kArchive.data(), kArchive.size());
+  };
+  {
+    NetSession client(kF.common, kSettings, kF.tc_root);
+    REQUIRE(client.JoinGame("127.0.0.1", host.ListeningPort()));
+    for (int i = 0; i < 1000 && client.State() != NetSession::kFailed; ++i) {
+      host.Poll();
+      client.Update();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(client.State() == NetSession::kFailed);
+    CHECK(client.FailureReason() == "COULD NOT LOAD HOST'S TC");
+  }
+  // The settings are saved on exit, so the host's TC name must not stick.
+  CHECK(kSettings->tc == kOriginalTc);
+}
+
 TEST_CASE("NetTransport protocol version is 9 for player health", "[session][anim-layer]") {
   CHECK(NetTransport::kProtocolVersion == 9);
 }
