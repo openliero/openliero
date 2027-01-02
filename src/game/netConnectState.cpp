@@ -107,9 +107,13 @@ bool NetConnectState::Update() {
   }
 
   if (state == NetSession::kFailed) {
+    std::string msg = gfx->net_session->FailureReason();
+    if (msg.empty()) {
+      msg = "CONNECTION FAILED";
+    }
     gfx->net_session.reset();
     gfx->state_stack.ScheduleReplaceTop(
-        std::make_unique<InfoBoxState>("CONNECTION FAILED", 160, 100, true));
+        std::make_unique<InfoBoxState>(std::move(msg), 160, 100, true));
     return true;
   }
 

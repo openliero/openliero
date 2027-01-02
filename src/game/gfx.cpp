@@ -1368,7 +1368,8 @@ ItemBehavior* PlayerMenu::GetItemBehavior(Common& common, MenuItem& item) {
     case kPlName:
       return new WormNameBehavior(common, *ws);
     case kPlHealth: {
-      auto* b = new IntegerBehavior(common, ws->health, 1, 10000, 1, /*percentage=*/true);
+      auto* b = new IntegerBehavior(common, ws->health, 1, WormSettings::kMaxHealth, 1,
+                                    /*percentage=*/true);
       b->scroll_interval = 4;
       return b;
     }

@@ -54,6 +54,9 @@ struct NetSession {
 
   SessionState State() const { return sessionState_; }
 
+  // Why the session entered kFailed, for display. Empty if unknown.
+  std::string const& FailureReason() const { return failureReason_; }
+
   RollbackController* Rollback() { return rollbackPtr_; }
 
   // Release ownership of the controller (for handing to Gfx). The
@@ -89,10 +92,18 @@ struct NetSession {
   // The callback receives the new Common. Caller must update gfx.common.
   std::function<void(std::shared_ptr<Common>)> on_tc_reloaded;
 
+  // Upper bound for the host-supplied Settings::blood_particle_max, which
+  // sizes an allocation.
+  static constexpr int32_t kMaxBloodParticles = 65536;
+
   // Access the transport (for testing)
   NetTransport& Transport() { return transport_; }
 
  private:
+  // Give up on the session: Update() enters kFailed once `linger_ms` has
+  // passed, or earlier if the peer goes away first.
+  void Fail(std::string reason, uint64_t linger_ms = 0);
+
   void OnConnected();
   void OnDisconnected();
   void OnHandshake(uint32_t seed, uint32_t settings_hash);
@@ -106,7 +117,8 @@ struct NetSession {
   void OnRematchReady(bool ready);
   void OnRematchLevel(bool random_level, std::string level_file);
   void OnRemoteInputBatch(uint8_t generation, uint32_t base_frame, uint8_t count,
-                          uint8_t const* inputs, uint32_t remote_local_frame);
+                          uint8_t const* inputs, uint32_t remote_local_frame,
+                          int32_t received_through);
   void OnTcInfo(uint32_t hash, const std::string& name);
   void OnTcResponse(bool need_data);
   void OnTcData(const void* data, size_t len);
@@ -120,6 +132,9 @@ struct NetSession {
   // caller does that before invoking.
   void BeginPlaying(int local_idx, bool is_rematch);
   void ApplyRemotePlayerInfo(int remote_idx);
+  // Clamp values that index arrays or size allocations in the simulation.
+  // Runs on both peers over the same inputs, so they agree on the result.
+  void SanitizePlayerSettings(WormSettings& ws) const;
   void PrefillRemoteInput();
   void GenerateAndSendMap();
   uint32_t ComputeSettingsHash() const;
@@ -145,6 +160,9 @@ struct NetSession {
   std::shared_ptr<Settings> settings_;
 
   struct RollbackController* rollbackPtr_{nullptr};  // non-owning
+
+  std::string failureReason_;
+  uint64_t failAtMs_{0};
 
   uint32_t gameSeed_{0};
   uint32_t localSettingsHash_{0};
@@ -175,6 +193,9 @@ struct NetSession {
   uint32_t desyncFrame_{0};
   void OnChecksum(uint8_t generation, uint32_t frame, uint32_t remote_checksum);
   void OnLocalChecksum(uint32_t frame, uint32_t checksum);
+  // Frame numbers and generations restart every round, so checksums kept
+  // from the previous round would be compared against unrelated frames.
+  void ResetDesyncDetection();
 
   // Ring buffer of local checksums for frame-accurate comparison
   static constexpr size_t kChecksumBufferSize = 128;
@@ -200,7 +221,7 @@ struct NetSession {
     uint8_t generation;
     uint32_t base_frame;
     uint8_t count;
-    std::array<uint8_t, rollback::kMaxRollback + 1> inputs;
+    std::array<uint8_t, rollback::kMaxInputBatch> inputs;
     uint32_t remote_local_frame;
   };
   static constexpr size_t kMaxPrePlayingBatches = 256;

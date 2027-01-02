@@ -1,13 +1,18 @@
 #include "session.hpp"
 
 #include <miniz.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <exception>
+#include <iterator>
+#include <utility>
 
 #include "../profiling.hpp"
 #include "memoryFs.hpp"
+#include "netutil.hpp"
 #include "tcArchive.hpp"
 
 NetSession::NetSession(std::shared_ptr<Common> common, std::shared_ptr<Settings> settings,
@@ -54,10 +59,12 @@ void NetSession::WireActiveController() {
   rollback_->SetInputCallbacks([this](uint8_t generation, uint32_t base_frame, uint8_t count,
                                       uint8_t const* inputs, uint32_t local_frame) {
     // localDelta = simFrame - baseFrame at send time. Encoded as
-    // uint8_t; range guaranteed by the controller's K-wide window.
+    // uint8_t; range guaranteed by the controller's input window.
     auto const kLocalDelta = static_cast<uint8_t>(local_frame - base_frame);
-    transport_.SendInputBatch(generation, base_frame, count, kLocalDelta, inputs);
+    int32_t const kReceivedThrough = rollbackPtr_ ? rollbackPtr_->ReceivedThrough() : -1;
+    transport_.SendInputBatch(generation, base_frame, count, kLocalDelta, kReceivedThrough, inputs);
   });
+  rollback_->SetInputAcksEnabled(/*enabled=*/true);
   rollback_->SetChecksumCallback(checksum_cb);
   rollback_->SetPauseCallbacks(pause_cb, resume_cb);
   rollback_->SetEndMatchCallback(end_match_cb);
@@ -145,6 +152,14 @@ void NetSession::Update() {
 
   transport_.Poll();
 
+  // Takes precedence over a disconnect: the reason is what the user needs.
+  if (!failureReason_.empty()) {
+    if (netutil::NowMs() >= failAtMs_ || transport_.CurrentState() != NetTransport::kConnected) {
+      sessionState_ = kFailed;
+    }
+    return;
+  }
+
   if (transport_.CurrentState() == NetTransport::kFailed) {
     sessionState_ = kFailed;
     return;
@@ -154,6 +169,15 @@ void NetSession::Update() {
     sessionState_ = kDisconnected;
     return;
   }
+}
+
+void NetSession::Fail(std::string reason, uint64_t linger_ms) {
+  if (!failureReason_.empty()) {
+    return;
+  }
+  std::fprintf(stderr, "[session] failed: %s\n", reason.c_str());
+  failureReason_ = std::move(reason);
+  failAtMs_ = netutil::NowMs() + linger_ms;
 }
 
 void NetSession::Disconnect() {
@@ -174,10 +198,15 @@ void NetSession::Disconnect() {
   remoteReady_ = false;
   receivedMapData_.clear();
   prePlayingInputBatches_.clear();
+  failureReason_.clear();
 
-  // Restore client's original TC if it was changed during the session
-  if (role_ == kClient && tcMemFs_) {
+  // Restore client's original TC if it was changed during the session. The
+  // name changes as soon as the host announces its TC, so it has to be put
+  // back even if the data never arrived.
+  if (role_ == kClient) {
     settings_->tc = originalTcName_;
+  }
+  if (role_ == kClient && tcMemFs_) {
     if (on_tc_reloaded) {
       on_tc_reloaded(originalCommon_);
     }
@@ -259,16 +288,26 @@ void NetSession::OnHandshake(uint32_t seed, uint32_t /*settings_hash*/) {
 }
 
 void NetSession::OnRemoteInputBatch(uint8_t generation, uint32_t base_frame, uint8_t count,
-                                    uint8_t const* inputs, uint32_t remote_local_frame) {
+                                    uint8_t const* inputs, uint32_t remote_local_frame,
+                                    int32_t received_through) {
   if (rollbackPtr_) {
     rollbackPtr_->InjectRemoteBatch(generation, base_frame, count, inputs, remote_local_frame);
+    rollbackPtr_->AckLocalInputs(generation, received_through);
+    return;
+  }
+
+  // The peer keeps sending for a moment after we leave a round. Those batches
+  // would look like next-generation inputs to the next round's controller.
+  // Dropping the next round's early batches too is fine: they are resent until
+  // acknowledged.
+  if (sessionState_ == kRematch) {
     return;
   }
 
   if (prePlayingInputBatches_.size() >= kMaxPrePlayingBatches) {
     return;
   }
-  if (count > rollback::kMaxRollback + 1) {
+  if (count > rollback::kMaxInputBatch) {
     return;
   }
   PendingInputBatch b{};
@@ -393,9 +432,15 @@ void NetSession::WireCallbacks() {
   transport_.on_connected = [this]() { OnConnected(); };
   transport_.on_disconnected = [this]() { OnDisconnected(); };
   transport_.on_handshake = [this](uint32_t seed, uint32_t hash) { OnHandshake(seed, hash); };
+  transport_.on_version_mismatch = [this]() {
+    // Stay connected briefly so our own handshake reaches the peer and it can
+    // report the same thing instead of an unexplained disconnect.
+    Fail("DIFFERENT GAME VERSIONS", /*linger_ms=*/500);
+  };
   transport_.on_remote_input_batch = [this](uint8_t generation, uint32_t base_frame, uint8_t count,
-                                            uint8_t const* inputs, uint32_t remote_local_frame) {
-    OnRemoteInputBatch(generation, base_frame, count, inputs, remote_local_frame);
+                                            uint8_t const* inputs, uint32_t remote_local_frame,
+                                            int32_t received_through) {
+    OnRemoteInputBatch(generation, base_frame, count, inputs, remote_local_frame, received_through);
   };
   transport_.on_player_info = [this](const NetTransport::PlayerInfo& info) { OnPlayerInfo(info); };
   transport_.on_match_settings = [this](const NetTransport::MatchSettingsData& data) {
@@ -460,14 +505,18 @@ void NetSession::OnTcData(const void* data, size_t len) {
     return;
   }
 
+  static constexpr char const* kTcFailure = "COULD NOT LOAD HOST'S TC";
+
   // Reject oversized TC data
   static constexpr size_t kMaxTcData = 50 * 1024 * 1024;  // 50 MB
   if (len > kMaxTcData) {
+    Fail(kTcFailure);
     return;
   }
 
   auto files = tc_archive::Unpack(static_cast<const uint8_t*>(data), len);
   if (files.empty()) {
+    Fail(kTcFailure);
     return;
   }
 
@@ -477,12 +526,18 @@ void NetSession::OnTcData(const void* data, size_t len) {
     mem_fs->files[file.name] = std::move(file.data);
   }
 
-  // Keep the MemoryFs alive by storing it in the session
-  tcMemFs_ = mem_fs;
-
   // Reload Common from the in-memory TC
   auto new_common = std::make_shared<Common>();
-  new_common->load(mem_fs->Root());
+  try {
+    new_common->load(mem_fs->Root());
+  } catch (std::exception const& e) {
+    std::fprintf(stderr, "[session] host's TC failed to load: %s\n", e.what());
+    Fail(kTcFailure);
+    return;
+  }
+
+  // Keep the MemoryFs alive by storing it in the session
+  tcMemFs_ = mem_fs;
 
   common_ = new_common;
 
@@ -509,9 +564,25 @@ void NetSession::ApplyRemotePlayerInfo(int remote_idx) {
   for (int i = 0; i < 3; ++i) {
     remote_ws->rgb[i] = remotePlayerInfo_.rgb[i];
   }
+  // Simulation state: both peers must spawn this worm with the same health.
+  remote_ws->health = remotePlayerInfo_.health;
   remote_ws->name.assign(remotePlayerInfo_.name,
                          strnlen(remotePlayerInfo_.name, sizeof(remotePlayerInfo_.name)));
   remote_worm->settings = remote_ws;
+}
+
+void NetSession::SanitizePlayerSettings(WormSettings& ws) const {
+  // Weapons are 1-based indices into the TC's weapon list; 0 means random.
+  // They can be out of range without malice when the host's TC has fewer
+  // weapons than the one the profile was made with.
+  auto const kNumWeapons =
+      static_cast<uint32_t>(std::min(common_->weapons.size(), std::size(settings_->weap_table)));
+  for (uint32_t& weapon : ws.weapons) {
+    if (weapon > kNumWeapons) {
+      weapon = 1;
+    }
+  }
+  ws.health = std::clamp(ws.health, 1, WormSettings::kMaxHealth);
 }
 
 void NetSession::PrefillRemoteInput() {
@@ -529,8 +600,13 @@ void NetSession::PrefillRemoteInput() {
 
 void NetSession::BeginPlaying(int local_idx, bool is_rematch) {
   int const kRemoteIdx = 1 - local_idx;
+  ResetDesyncDetection();
+  settings_->blood_particle_max = std::clamp(settings_->blood_particle_max, 1, kMaxBloodParticles);
   CreateController(local_idx);
   ApplyRemotePlayerInfo(kRemoteIdx);
+  for (auto const& worm : ActiveGame().worms) {
+    SanitizePlayerSettings(*worm->settings);
+  }
   ActiveGame().rand.Seed(gameSeed_);
 
   if (role_ == kHost) {
@@ -603,6 +679,7 @@ void NetSession::SendLocalPlayerInfo() {
   for (int i = 0; i < 3; ++i) {
     info.rgb[i] = net_ws->rgb[i];
   }
+  info.health = net_ws->health;
   std::strncpy(info.name, net_ws->name.c_str(), sizeof(info.name) - 1);
   info.name[sizeof(info.name) - 1] = '\0';
   transport_.SendPlayerInfo(info);
@@ -878,6 +955,15 @@ void NetSession::OnChecksum(uint8_t generation, uint32_t frame, uint32_t remote_
                                                         .checksum = remote_checksum};
     }
   }
+}
+
+void NetSession::ResetDesyncDetection() {
+  desyncDetected_ = false;
+  desyncFrame_ = 0;
+  for (auto& entry : checksumBuffer_) {
+    entry.valid = false;
+  }
+  pendingRemoteCount_ = 0;
 }
 
 void NetSession::OnLocalChecksum(uint32_t frame, uint32_t checksum) {

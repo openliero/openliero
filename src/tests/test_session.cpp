@@ -1,14 +1,20 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <string>
 #include <thread>
 #include <utility>
 
+#include <enet.h>
+
+#include "fileSelectorState.hpp"
 #include "game.hpp"
+#include "gfx.hpp"
 #include "math.hpp"
 #include "net/session.hpp"
 #include "net/tcArchive.hpp"
@@ -339,8 +345,200 @@ TEST_CASE("NetSession TC sync skips transfer when hashes match", "[session][tc]"
   REQUIRE_FALSE(tc_reloaded);
 }
 
-TEST_CASE("NetTransport protocol version is 8 for anim blob", "[session][anim-layer]") {
-  CHECK(NetTransport::kProtocolVersion == 8);
+// Settings with their own WormSettings, as two separate machines would have.
+static std::shared_ptr<Settings> CloneSettings(Settings const& src) {
+  auto copy = std::make_shared<Settings>(src);
+  for (auto& ws : copy->worm_settings) {
+    ws = std::make_shared<WormSettings>(*ws);
+  }
+  return copy;
+}
+
+static void ConnectAndPlay(NetSession& host, NetSession& client) {
+  REQUIRE(host.HostGame(0));
+  REQUIRE(client.JoinGame("127.0.0.1", host.Transport().ListeningPort()));
+  REQUIRE(PollUntil(host, client, [&]() {
+    return host.State() == NetSession::kPlaying && client.State() == NetSession::kPlaying;
+  }));
+}
+
+TEST_CASE("NetSession syncs worm health between peers", "[session]") {
+  SessionFixture const kF;
+  auto const kSettingsHost = CloneSettings(*kF.settings);
+  auto const kSettingsClient = CloneSettings(*kF.settings);
+
+  kSettingsHost->worm_settings[Settings::kNetworkPlayerIdx]->health = 120;
+  kSettingsClient->worm_settings[Settings::kNetworkPlayerIdx]->health = 80;
+  // Leftover hotseat profiles must not leak into the remote worm.
+  kSettingsHost->worm_settings[1]->health = 150;
+  kSettingsClient->worm_settings[0]->health = 170;
+
+  NetSession host(kF.common, kSettingsHost, kF.tc_root);
+  NetSession client(kF.common, kSettingsClient, kF.tc_root);
+  ConnectAndPlay(host, client);
+
+  for (NetSession* s : {&host, &client}) {
+    CHECK(s->Rollback()->game.WormByIdx(0)->settings->health == 120);
+    CHECK(s->Rollback()->game.WormByIdx(1)->settings->health == 80);
+  }
+}
+
+TEST_CASE("NetSession sanitizes out-of-range weapons and health identically on both peers",
+          "[session]") {
+  SessionFixture const kF;
+  auto const kSettingsHost = CloneSettings(*kF.settings);
+  auto const kSettingsClient = CloneSettings(*kF.settings);
+
+  auto& weapons = kSettingsClient->worm_settings[Settings::kNetworkPlayerIdx]->weapons;
+  weapons[0] = 0x7fffffff;
+  weapons[1] = static_cast<uint32_t>(kF.common->weapons.size()) + 1;
+  weapons[2] = static_cast<uint32_t>(kF.common->weapons.size());
+  weapons[3] = 0;  // "random" is a legitimate value
+  kSettingsClient->worm_settings[Settings::kNetworkPlayerIdx]->health = -5;
+  kSettingsHost->worm_settings[Settings::kNetworkPlayerIdx]->health = 0x7fffffff;
+
+  NetSession host(kF.common, kSettingsHost, kF.tc_root);
+  NetSession client(kF.common, kSettingsClient, kF.tc_root);
+  ConnectAndPlay(host, client);
+
+  for (NetSession* s : {&host, &client}) {
+    auto const& got = s->Rollback()->game.WormByIdx(1)->settings->weapons;
+    CHECK(got[0] == 1);
+    CHECK(got[1] == 1);
+    CHECK(got[2] == kF.common->weapons.size());
+    CHECK(got[3] == 0);
+    CHECK(s->Rollback()->game.WormByIdx(1)->settings->health == 1);
+    CHECK(s->Rollback()->game.WormByIdx(0)->settings->health == WormSettings::kMaxHealth);
+  }
+}
+
+TEST_CASE("NetSession bounds the host's blood particle limit", "[session]") {
+  SessionFixture const kF;
+  auto const kSettingsHost = CloneSettings(*kF.settings);
+  auto const kSettingsClient = CloneSettings(*kF.settings);
+  kSettingsHost->blood_particle_max = GENERATE(-1, 0, 0x7fffffff);
+
+  NetSession host(kF.common, kSettingsHost, kF.tc_root);
+  NetSession client(kF.common, kSettingsClient, kF.tc_root);
+  ConnectAndPlay(host, client);
+
+  CHECK(kSettingsClient->blood_particle_max >= 1);
+  CHECK(kSettingsClient->blood_particle_max <= NetSession::kMaxBloodParticles);
+  CHECK(kSettingsHost->blood_particle_max == kSettingsClient->blood_particle_max);
+}
+
+// Only the top UI state is updated, so the picker has to keep the session
+// alive itself or the peer times out while the host browses.
+TEST_CASE("Level picker keeps the rematch session serviced", "[session]") {
+  struct Picker : FileSelectorState {
+    explicit Picker(Common& common) : FileSelectorState("") {
+      selector_ = std::make_unique<FileSelector>(common);
+      selector_->Fill(FsNode("data"), [](std::string const&, std::string const&) { return true; });
+      selector_->SetFolder(selector_->root_node);
+    }
+    bool OnSelected(FileNode* /*node*/) override { return true; }
+  };
+
+  SessionFixture const kF;
+  auto const kSettingsHost = CloneSettings(*kF.settings);
+  auto const kSettingsClient = CloneSettings(*kF.settings);
+  gfx.common = kF.common;
+  gfx.settings = kSettingsHost;
+  gfx.net_session = std::make_unique<NetSession>(kF.common, kSettingsHost, kF.tc_root);
+  NetSession& host = *gfx.net_session;
+  NetSession client(kF.common, kSettingsClient, kF.tc_root);
+  ConnectAndPlay(host, client);
+  auto const kHostController = host.ReleaseController();
+  auto const kClientController = client.ReleaseController();
+  host.EnterRematch();
+  client.EnterRematch();
+
+  Picker picker(*kF.common);
+  picker.gfx = &gfx;
+  client.ToggleReady();
+  for (int i = 0; i < 500 && !host.RemoteReady(); ++i) {
+    client.Update();
+    REQUIRE(picker.Update());
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(host.RemoteReady());
+
+  // Once the peer is gone the picker closes so RematchState can report it.
+  client.Disconnect();
+  bool open = true;
+  for (int i = 0; i < 500 && open; ++i) {
+    open = picker.Update();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK_FALSE(open);
+
+  gfx.net_session.reset();
+  gfx.settings.reset();
+  gfx.common.reset();
+}
+
+// Both sides have to learn why: a build that just tore the connection down
+// would leave the peer with an unexplained disconnect.
+TEST_CASE("NetSession fails with a reason on a protocol version mismatch", "[session]") {
+  SessionFixture const kF;
+  NetSession host(kF.common, kF.settings, kF.tc_root);
+  REQUIRE(host.HostGame(0));
+
+  NetTransport peer;
+  bool peer_got_handshake = false;
+  peer.on_handshake = [&](uint32_t, uint32_t) { peer_got_handshake = true; };
+  peer.on_connected = [&]() {
+    // A handshake from a different build: [type][version][seed:4][hash:4].
+    uint8_t const kPacket[10] = {NetTransport::kPacketHandshake,
+                                 NetTransport::kProtocolVersion + 1};
+    enet_peer_send(&peer.EnetHost()->peers[0], 0,
+                   enet_packet_create(kPacket, sizeof(kPacket), ENET_PACKET_FLAG_RELIABLE));
+  };
+  REQUIRE(peer.Connect("127.0.0.1", host.Transport().ListeningPort()));
+
+  for (int i = 0; i < 3000 && host.State() != NetSession::kFailed; ++i) {
+    host.Update();
+    peer.Poll();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(host.State() == NetSession::kFailed);
+  CHECK(host.FailureReason() == "DIFFERENT GAME VERSIONS");
+  CHECK(peer_got_handshake);
+}
+
+TEST_CASE("NetSession client fails cleanly when the host's TC is unusable", "[session][tc]") {
+  SessionFixture const kF;
+  auto const kSettings = CloneSettings(*kF.settings);
+  std::string const kOriginalTc = kSettings->tc;
+
+  // Not an archive at all, and a valid archive without a tc.cfg.
+  std::vector<uint8_t> const kGarbage(64, 0xAB);
+  std::vector<uint8_t> const kNoConfig = {0, 12, 0, 0, 0, 1, 0, 0, 0, 1, 0, 'a', 1, 0, 0, 0, 'b'};
+  auto const kArchive = GENERATE_COPY(kGarbage, kNoConfig);
+
+  NetTransport host;
+  REQUIRE(host.Host(0));
+  host.on_connected = [&]() {
+    host.SendTcInfo(0x12345678, "other-tc");
+    host.SendTcData(kArchive.data(), kArchive.size());
+  };
+  {
+    NetSession client(kF.common, kSettings, kF.tc_root);
+    REQUIRE(client.JoinGame("127.0.0.1", host.ListeningPort()));
+    for (int i = 0; i < 1000 && client.State() != NetSession::kFailed; ++i) {
+      host.Poll();
+      client.Update();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(client.State() == NetSession::kFailed);
+    CHECK(client.FailureReason() == "COULD NOT LOAD HOST'S TC");
+  }
+  // The settings are saved on exit, so the host's TC name must not stick.
+  CHECK(kSettings->tc == kOriginalTc);
+}
+
+TEST_CASE("NetTransport protocol version is 9 for player health", "[session][anim-layer]") {
+  CHECK(NetTransport::kProtocolVersion == 9);
 }
 
 TEST_CASE("level blob round-trip preserves anim layer", "[session][anim-layer]") {

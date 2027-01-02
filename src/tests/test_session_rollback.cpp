@@ -634,7 +634,7 @@ TEST_CASE("Input batches received pre-Playing reach controller post-Playing",
   uint8_t early_inputs[8] = {0};
   client.Transport().on_remote_input_batch(
       /*generation=*/0, /*baseFrame=*/0, /*count=*/8, early_inputs,
-      /*remoteLocalFrame=*/7);
+      /*remoteLocalFrame=*/7, /*receivedThrough=*/-1);
 
   bool const kReached = PollUntil(host, client, [&]() {
     return host.State() == NetSession::kPlaying && client.State() == NetSession::kPlaying;

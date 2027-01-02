@@ -101,6 +101,8 @@ struct WormSettings : WormSettingsExtensions {
   std::string ToToml() const;
   void FromToml(std::string const& data);
 
+  static constexpr int kMaxHealth = 10000;  // percent; also the menu limit
+
   int health{100};
   uint32_t controller{0};  // CPU / Human
   uint32_t controls[kMaxControl];

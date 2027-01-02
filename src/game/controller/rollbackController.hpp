@@ -18,7 +18,8 @@
 struct ReplayWriter;
 
 // Batched input send: emits the last K = kMaxRollback + 1 local inputs
-// per tick so a dropped packet is covered by the next K-1.
+// per tick so a dropped packet is covered by the next K-1, reaching further
+// back when the peer has not acknowledged older ones.
 // `localFrame` = sender's simFrame at send time (frame-advantage
 // tracking); `generation` = sender's phase generation (receivers drop
 // stale ones).
@@ -65,6 +66,18 @@ struct RollbackController : CommonController {
                          uint32_t remote_local_frame) {
     InjectRemoteBatch(generation_, base_frame, count, inputs, remote_local_frame);
   }
+
+  // Input acknowledgements. With them enabled, every batch reaches back to the
+  // oldest input the peer has not acknowledged, so lost packets can never
+  // leave it waiting for an input that is no longer sent. The transport has to
+  // pass ReceivedThrough() along with each batch and feed the peer's value to
+  // AckLocalInputs(). Without them a batch covers only the newest
+  // kMaxRollback + 1 inputs.
+  void SetInputAcksEnabled(bool enabled) { inputAcksEnabled_ = enabled; }
+  // Last frame of the gap-free run of remote inputs received in the current
+  // generation; -1 if none.
+  int32_t ReceivedThrough() const;
+  void AckLocalInputs(uint8_t generation, int32_t received_through);
 
   void SetRemotePaused(bool paused) { remotePaused_ = paused; }
   bool IsPaused() const { return localPaused_ || remotePaused_; }
@@ -150,7 +163,16 @@ struct RollbackController : CommonController {
   // two independent 70 fps processes (lower values caused a ~25% stall
   // rate on a quiet loopback link) while still leaving 2 frames of headroom
   // before the kMaxRollback=7 stall fires.
+  //
+  // This counts network delay as being ahead, so it is only the fallback for
+  // when input acks are off. See TooFarAhead().
   static constexpr int32_t kFrameAdvantage = 5;
+
+  // With input acks on, the lead over the remote at which we stall, net of
+  // network delay. Small enough to spread rollbacks evenly between the peers,
+  // large enough to ride out jitter: at 2, a delay varying by 4 ticks made both
+  // peers stall about 2% of the time; at 3 neither does.
+  static constexpr int32_t kMaxFrameLead = 3;
 
   // Test hook: raises the threshold high enough that the stall never
   // fires, so tests exercising loss/reorder can freely run ahead.
@@ -198,6 +220,23 @@ struct RollbackController : CommonController {
   uint32_t inputDelay_{3};
   // simFrame + inputDelay of the most recent local input we packed into
   // localInputs[]. Empty (no input packed yet this phase) when false.
+  bool inputAcksEnabled_{false};
+  int32_t peerReceivedThrough_{-1};
+
+  // A run of local inputs as handed to sendInputBatch_.
+  struct InputWindow {
+    uint8_t generation;
+    uint32_t base_frame;
+    uint8_t count;
+    std::array<uint8_t, rollback::kMaxInputBatch> inputs;
+    uint32_t local_frame;
+  };
+  InputWindow BuildInputWindow(uint32_t newest_frame, uint32_t local_frame) const;
+  // Last window of the previous generation. The peer may still need it to
+  // finish that phase, so it is resent until the peer shows up in ours.
+  InputWindow previousGenerationWindow_{};
+  bool resendPreviousGeneration_{false};
+
   uint32_t lastSentFrame_{0};
   bool lastSentFrameValid_{false};
 
@@ -283,6 +322,8 @@ struct RollbackController : CommonController {
   int32_t lastKnownRemoteFrame_ = -1;
   uint64_t frameAdvantageStalls_ = 0;
   int32_t frameAdvantageThreshold_ = kFrameAdvantage;
+  // Whether to hold the simulation this tick to let the remote catch up.
+  bool TooFarAhead() const;
 
   // 0 until the first WS→game transition increments it.
   uint8_t generation_ = 0;
@@ -302,7 +343,7 @@ struct RollbackController : CommonController {
   struct PendingFutureBatch {
     uint32_t base_frame;
     uint8_t count;
-    std::array<uint8_t, rollback::kMaxRollback + 1> inputs;
+    std::array<uint8_t, rollback::kMaxInputBatch> inputs;
     uint32_t remote_local_frame;
   };
   std::array<PendingFutureBatch, kMaxPendingFutureBatches> pendingFutureBatches_{};
