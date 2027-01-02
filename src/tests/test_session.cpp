@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -378,6 +379,50 @@ TEST_CASE("NetSession syncs worm health between peers", "[session]") {
     CHECK(s->Rollback()->game.WormByIdx(0)->settings->health == 120);
     CHECK(s->Rollback()->game.WormByIdx(1)->settings->health == 80);
   }
+}
+
+TEST_CASE("NetSession sanitizes out-of-range weapons and health identically on both peers",
+          "[session]") {
+  SessionFixture const kF;
+  auto const kSettingsHost = CloneSettings(*kF.settings);
+  auto const kSettingsClient = CloneSettings(*kF.settings);
+
+  auto& weapons = kSettingsClient->worm_settings[Settings::kNetworkPlayerIdx]->weapons;
+  weapons[0] = 0x7fffffff;
+  weapons[1] = static_cast<uint32_t>(kF.common->weapons.size()) + 1;
+  weapons[2] = static_cast<uint32_t>(kF.common->weapons.size());
+  weapons[3] = 0;  // "random" is a legitimate value
+  kSettingsClient->worm_settings[Settings::kNetworkPlayerIdx]->health = -5;
+  kSettingsHost->worm_settings[Settings::kNetworkPlayerIdx]->health = 0x7fffffff;
+
+  NetSession host(kF.common, kSettingsHost, kF.tc_root);
+  NetSession client(kF.common, kSettingsClient, kF.tc_root);
+  ConnectAndPlay(host, client);
+
+  for (NetSession* s : {&host, &client}) {
+    auto const& got = s->Rollback()->game.WormByIdx(1)->settings->weapons;
+    CHECK(got[0] == 1);
+    CHECK(got[1] == 1);
+    CHECK(got[2] == kF.common->weapons.size());
+    CHECK(got[3] == 0);
+    CHECK(s->Rollback()->game.WormByIdx(1)->settings->health == 1);
+    CHECK(s->Rollback()->game.WormByIdx(0)->settings->health == WormSettings::kMaxHealth);
+  }
+}
+
+TEST_CASE("NetSession bounds the host's blood particle limit", "[session]") {
+  SessionFixture const kF;
+  auto const kSettingsHost = CloneSettings(*kF.settings);
+  auto const kSettingsClient = CloneSettings(*kF.settings);
+  kSettingsHost->blood_particle_max = GENERATE(-1, 0, 0x7fffffff);
+
+  NetSession host(kF.common, kSettingsHost, kF.tc_root);
+  NetSession client(kF.common, kSettingsClient, kF.tc_root);
+  ConnectAndPlay(host, client);
+
+  CHECK(kSettingsClient->blood_particle_max >= 1);
+  CHECK(kSettingsClient->blood_particle_max <= NetSession::kMaxBloodParticles);
+  CHECK(kSettingsHost->blood_particle_max == kSettingsClient->blood_particle_max);
 }
 
 // Only the top UI state is updated, so the picker has to keep the session

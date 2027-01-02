@@ -89,6 +89,10 @@ struct NetSession {
   // The callback receives the new Common. Caller must update gfx.common.
   std::function<void(std::shared_ptr<Common>)> on_tc_reloaded;
 
+  // Upper bound for the host-supplied Settings::blood_particle_max, which
+  // sizes an allocation.
+  static constexpr int32_t kMaxBloodParticles = 65536;
+
   // Access the transport (for testing)
   NetTransport& Transport() { return transport_; }
 
@@ -120,6 +124,9 @@ struct NetSession {
   // caller does that before invoking.
   void BeginPlaying(int local_idx, bool is_rematch);
   void ApplyRemotePlayerInfo(int remote_idx);
+  // Clamp values that index arrays or size allocations in the simulation.
+  // Runs on both peers over the same inputs, so they agree on the result.
+  void SanitizePlayerSettings(WormSettings& ws) const;
   void PrefillRemoteInput();
   void GenerateAndSendMap();
   uint32_t ComputeSettingsHash() const;

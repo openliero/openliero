@@ -1,10 +1,12 @@
 #include "session.hpp"
 
 #include <miniz.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <iterator>
 
 #include "../profiling.hpp"
 #include "memoryFs.hpp"
@@ -516,6 +518,20 @@ void NetSession::ApplyRemotePlayerInfo(int remote_idx) {
   remote_worm->settings = remote_ws;
 }
 
+void NetSession::SanitizePlayerSettings(WormSettings& ws) const {
+  // Weapons are 1-based indices into the TC's weapon list; 0 means random.
+  // They can be out of range without malice when the host's TC has fewer
+  // weapons than the one the profile was made with.
+  auto const kNumWeapons =
+      static_cast<uint32_t>(std::min(common_->weapons.size(), std::size(settings_->weap_table)));
+  for (uint32_t& weapon : ws.weapons) {
+    if (weapon > kNumWeapons) {
+      weapon = 1;
+    }
+  }
+  ws.health = std::clamp(ws.health, 1, WormSettings::kMaxHealth);
+}
+
 void NetSession::PrefillRemoteInput() {
   // Pre-fill exactly inputDelay frames of empty remote input. These are
   // the frames whose remote input the remote peer literally cannot have
@@ -532,8 +548,12 @@ void NetSession::PrefillRemoteInput() {
 void NetSession::BeginPlaying(int local_idx, bool is_rematch) {
   int const kRemoteIdx = 1 - local_idx;
   ResetDesyncDetection();
+  settings_->blood_particle_max = std::clamp(settings_->blood_particle_max, 1, kMaxBloodParticles);
   CreateController(local_idx);
   ApplyRemotePlayerInfo(kRemoteIdx);
+  for (auto const& worm : ActiveGame().worms) {
+    SanitizePlayerSettings(*worm->settings);
+  }
   ActiveGame().rand.Seed(gameSeed_);
 
   if (role_ == kHost) {
