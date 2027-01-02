@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cstring>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -14,6 +15,7 @@
 
 #include "net/iceAgent.hpp"
 #include "net/iceBridge.hpp"
+#include "net/transport.hpp"
 
 // Helper: poll both agents until predicate is true or timeout
 template <typename Pred>
@@ -345,4 +347,26 @@ TEST_CASE("IceBridge destroy is safe", "[ice][bridge]") {
   // Double destroy is safe
   bridge.Destroy();
   agent.Stop();
+}
+
+// The bridge holds a raw pointer to the agent, so leaving teardown to member
+// destruction order is a use-after-free. Disconnect() must release both.
+TEST_CASE("NetTransport disconnect releases the ICE bridge and agent", "[ice][bridge]") {
+  auto agent = std::make_unique<IceAgent>();
+  auto bridge = std::make_unique<IceBridge>();
+  auto const kFd = bridge->Create(*agent);
+  REQUIRE(kFd >= 0);
+
+  // Lives exactly as long as the agent's receive callback.
+  auto sentinel = std::make_shared<int>(0);
+  std::weak_ptr<int> const kCallbackAlive = sentinel;
+  agent->on_recv = [s = std::move(sentinel)](const uint8_t*, size_t) { (void)s; };
+
+  NetTransport transport;
+  REQUIRE(transport.CreateHostOnBridgeSocket(kFd));
+  transport.AttachIce(std::move(bridge), std::move(agent));
+  REQUIRE_FALSE(kCallbackAlive.expired());
+
+  transport.Disconnect();
+  REQUIRE(kCallbackAlive.expired());
 }

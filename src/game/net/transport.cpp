@@ -99,6 +99,14 @@ void NetTransport::Disconnect() {
     enet_host_destroy(enetHost_);
     enetHost_ = nullptr;
   }
+  // The bridge and the agent point at each other. Stop the agent first so its
+  // thread can no longer call into the bridge, then release the bridge while
+  // the agent it detaches from still exists.
+  if (iceAgent_) {
+    iceAgent_->Stop();
+  }
+  iceBridge_.reset();
+  iceAgent_.reset();
   state_ = kDisconnected;
 }
 
