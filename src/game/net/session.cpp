@@ -296,6 +296,14 @@ void NetSession::OnRemoteInputBatch(uint8_t generation, uint32_t base_frame, uin
     return;
   }
 
+  // The peer keeps sending for a moment after we leave a round. Those batches
+  // would look like next-generation inputs to the next round's controller.
+  // Dropping the next round's early batches too is fine: they are resent until
+  // acknowledged.
+  if (sessionState_ == kRematch) {
+    return;
+  }
+
   if (prePlayingInputBatches_.size() >= kMaxPrePlayingBatches) {
     return;
   }

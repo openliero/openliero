@@ -19,6 +19,7 @@
 // skip it), unlike Layer A.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -196,10 +197,13 @@ TEST_CASE("Layer B: two NetSessions reach game-over over loopback", "[net_sessio
   REQUIRE(!client.DesyncDetected());
 }
 
-// Frame numbers and generations restart every round, so a remote checksum
-// still pending when a round ends must not be compared against the next one.
-TEST_CASE("Stale checksums from the previous round do not flag a desync",
-          "[net_session_full_game]") {
+// Frame numbers and generations restart every round, so nothing the peer sent
+// during one round may be applied to the next: neither a checksum that was
+// still pending nor inputs that arrive after we entered the rematch lobby.
+TEST_CASE("Stale packets from the previous round do not flag a desync", "[net_session_full_game]") {
+  enum class Stale { kChecksum, kInputs };
+  auto const kStale = GENERATE(Stale::kChecksum, Stale::kInputs);
+
   Env const kE;
   auto const kClone = [&] {
     auto s = std::make_shared<Settings>(*kE.settings);
@@ -254,7 +258,15 @@ TEST_CASE("Stale checksums from the previous round do not flag a desync",
   // The host is a few frames ahead when the round ends: its checksum for a
   // frame the client has not reached yet arrives and stays pending.
   uint32_t const kStaleFrame = client.Rollback()->CurrentFrame() + 50;
-  host.Transport().SendChecksum(host.Rollback()->Generation(), kStaleFrame, 0xBAD0BAD0);
+  uint8_t const kGeneration = host.Rollback()->Generation();
+  if (kStale == Stale::kChecksum) {
+    host.Transport().SendChecksum(kGeneration, kStaleFrame, 0xBAD0BAD0);
+  } else {
+    // The client leaves first while the host is still sending.
+    client.EnterRematch();
+    uint8_t const kInputs[8] = {0x15, 0x2a, 0x15, 0x2a, 0x15, 0x2a, 0x15, 0x2a};
+    host.Transport().SendInputBatch(kGeneration, kStaleFrame - 8, 8, 7, -1, kInputs);
+  }
   for (int i = 0; i < 20; ++i) {
     host.Update();
     client.Update();
