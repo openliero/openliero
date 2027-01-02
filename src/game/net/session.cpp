@@ -529,6 +529,7 @@ void NetSession::PrefillRemoteInput() {
 
 void NetSession::BeginPlaying(int local_idx, bool is_rematch) {
   int const kRemoteIdx = 1 - local_idx;
+  ResetDesyncDetection();
   CreateController(local_idx);
   ApplyRemotePlayerInfo(kRemoteIdx);
   ActiveGame().rand.Seed(gameSeed_);
@@ -878,6 +879,15 @@ void NetSession::OnChecksum(uint8_t generation, uint32_t frame, uint32_t remote_
                                                         .checksum = remote_checksum};
     }
   }
+}
+
+void NetSession::ResetDesyncDetection() {
+  desyncDetected_ = false;
+  desyncFrame_ = 0;
+  for (auto& entry : checksumBuffer_) {
+    entry.valid = false;
+  }
+  pendingRemoteCount_ = 0;
 }
 
 void NetSession::OnLocalChecksum(uint32_t frame, uint32_t checksum) {

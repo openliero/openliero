@@ -195,3 +195,85 @@ TEST_CASE("Layer B: two NetSessions reach game-over over loopback", "[net_sessio
   REQUIRE(!host.DesyncDetected());
   REQUIRE(!client.DesyncDetected());
 }
+
+// Frame numbers and generations restart every round, so a remote checksum
+// still pending when a round ends must not be compared against the next one.
+TEST_CASE("Stale checksums from the previous round do not flag a desync",
+          "[net_session_full_game]") {
+  Env const kE;
+  auto const kClone = [&] {
+    auto s = std::make_shared<Settings>(*kE.settings);
+    s->lives = 1000;
+    for (auto& ws : s->worm_settings) {
+      ws = std::make_shared<WormSettings>(*ws);
+    }
+    return s;
+  };
+  NetSession host(kE.common, kClone(), kE.tc_root);
+  NetSession client(kE.common, kClone(), kE.tc_root);
+  REQUIRE(host.HostGame(0));
+  REQUIRE(client.JoinGame("127.0.0.1", host.Transport().ListeningPort()));
+
+  std::unique_ptr<Controller> host_owner;
+  std::unique_ptr<Controller> client_owner;
+
+  auto const kTick = [&](uint8_t input) {
+    for (NetSession* s : {&host, &client}) {
+      s->Update();
+      s->Rollback()->SetLocalControlState(input);
+      s->Rollback()->Process();
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds(200));
+  };
+
+  // Wait for the round to start, then script weapon select into the game phase.
+  auto const kStartRound = [&] {
+    REQUIRE(PollUntil(host, client, [&]() {
+      return host.State() == NetSession::kPlaying && client.State() == NetSession::kPlaying;
+    }));
+    host_owner = host.ReleaseController();
+    client_owner = client.ReleaseController();
+    host.Rollback()->Focus();
+    client.Rollback()->Focus();
+    for (int i = 0; i < 12; ++i) {
+      kTick(i % 2 == 0 ? uint8_t{1} << Worm::kDown : 0);
+    }
+    kTick(0);
+    kTick(uint8_t{1} << Worm::kFire);
+    for (int i = 0; i < 400 && (host.Rollback()->State() != kStateGame ||
+                                client.Rollback()->State() != kStateGame);
+         ++i) {
+      kTick(0);
+    }
+    REQUIRE(host.Rollback()->State() == kStateGame);
+    REQUIRE(client.Rollback()->State() == kStateGame);
+  };
+
+  kStartRound();
+
+  // The host is a few frames ahead when the round ends: its checksum for a
+  // frame the client has not reached yet arrives and stays pending.
+  uint32_t const kStaleFrame = client.Rollback()->CurrentFrame() + 50;
+  host.Transport().SendChecksum(host.Rollback()->Generation(), kStaleFrame, 0xBAD0BAD0);
+  for (int i = 0; i < 20; ++i) {
+    host.Update();
+    client.Update();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  REQUIRE_FALSE(client.DesyncDetected());
+
+  host.EnterRematch();
+  client.EnterRematch();
+  client.ToggleReady();
+  REQUIRE(PollUntil(host, client, [&]() { return host.RemoteReady(); }));
+  host.ToggleReady();
+  kStartRound();
+
+  for (int i = 0; i < 2000 && client.Rollback()->ConfirmedFrame() <= static_cast<int>(kStaleFrame);
+       ++i) {
+    kTick(0);
+  }
+  REQUIRE(client.Rollback()->ConfirmedFrame() > static_cast<int>(kStaleFrame));
+  CHECK_FALSE(client.DesyncDetected());
+  CHECK_FALSE(host.DesyncDetected());
+}

@@ -175,6 +175,9 @@ struct NetSession {
   uint32_t desyncFrame_{0};
   void OnChecksum(uint8_t generation, uint32_t frame, uint32_t remote_checksum);
   void OnLocalChecksum(uint32_t frame, uint32_t checksum);
+  // Frame numbers and generations restart every round, so checksums kept
+  // from the previous round would be compared against unrelated frames.
+  void ResetDesyncDetection();
 
   // Ring buffer of local checksums for frame-accurate comparison
   static constexpr size_t kChecksumBufferSize = 128;
