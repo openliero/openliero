@@ -509,6 +509,8 @@ void NetSession::ApplyRemotePlayerInfo(int remote_idx) {
   for (int i = 0; i < 3; ++i) {
     remote_ws->rgb[i] = remotePlayerInfo_.rgb[i];
   }
+  // Simulation state: both peers must spawn this worm with the same health.
+  remote_ws->health = remotePlayerInfo_.health;
   remote_ws->name.assign(remotePlayerInfo_.name,
                          strnlen(remotePlayerInfo_.name, sizeof(remotePlayerInfo_.name)));
   remote_worm->settings = remote_ws;
@@ -604,6 +606,7 @@ void NetSession::SendLocalPlayerInfo() {
   for (int i = 0; i < 3; ++i) {
     info.rgb[i] = net_ws->rgb[i];
   }
+  info.health = net_ws->health;
   std::strncpy(info.name, net_ws->name.c_str(), sizeof(info.name) - 1);
   info.name[sizeof(info.name) - 1] = '\0';
   transport_.SendPlayerInfo(info);

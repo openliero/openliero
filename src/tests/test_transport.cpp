@@ -158,6 +158,7 @@ TEST_CASE("Transport delivers player info", "[transport]") {
   sent.rgb[0] = 200;
   sent.rgb[1] = 100;
   sent.rgb[2] = 50;
+  sent.health = 150;
 
   client.SendPlayerInfo(sent);
 
@@ -173,6 +174,7 @@ TEST_CASE("Transport delivers player info", "[transport]") {
     REQUIRE(received.weapons[i] == sent.weapons[i]);
   }
   REQUIRE(received.color == sent.color);
+  REQUIRE(received.health == sent.health);
   for (int i = 0; i < 3; ++i) {
     REQUIRE(received.rgb[i] == sent.rgb[i]);
   }
@@ -422,5 +424,5 @@ TEST_CASE("Transport rejects handshake with wrong protocol version", "[transport
 
   // Now also confirm the constant lines up — the test would silently
   // pass against any version if this slipped to a stale value.
-  REQUIRE(NetTransport::kProtocolVersion == 8);
+  REQUIRE(NetTransport::kProtocolVersion == 9);
 }

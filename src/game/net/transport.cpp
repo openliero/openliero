@@ -394,6 +394,8 @@ bool NetTransport::Poll() {
                 for (int i = 0; i < 3; ++i, p += 4) {
                   info.rgb[i] = ReadI32(p);
                 }
+                info.health = ReadI32(p);
+                p += 4;
                 std::memcpy(info.name, p, 24);
                 on_player_info(info);
               }
@@ -604,6 +606,8 @@ void NetTransport::SendPlayerInfo(const PlayerInfo& info) {
   for (int i = 0; i < 3; ++i, p += 4) {
     WriteI32(p, info.rgb[i]);
   }
+  WriteI32(p, info.health);
+  p += 4;
   std::memcpy(p, info.name, 24);
   SendPacket(buf, sizeof(buf));
 }

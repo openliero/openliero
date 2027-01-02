@@ -359,6 +359,27 @@ static void ConnectAndPlay(NetSession& host, NetSession& client) {
   }));
 }
 
+TEST_CASE("NetSession syncs worm health between peers", "[session]") {
+  SessionFixture const kF;
+  auto const kSettingsHost = CloneSettings(*kF.settings);
+  auto const kSettingsClient = CloneSettings(*kF.settings);
+
+  kSettingsHost->worm_settings[Settings::kNetworkPlayerIdx]->health = 120;
+  kSettingsClient->worm_settings[Settings::kNetworkPlayerIdx]->health = 80;
+  // Leftover hotseat profiles must not leak into the remote worm.
+  kSettingsHost->worm_settings[1]->health = 150;
+  kSettingsClient->worm_settings[0]->health = 170;
+
+  NetSession host(kF.common, kSettingsHost, kF.tc_root);
+  NetSession client(kF.common, kSettingsClient, kF.tc_root);
+  ConnectAndPlay(host, client);
+
+  for (NetSession* s : {&host, &client}) {
+    CHECK(s->Rollback()->game.WormByIdx(0)->settings->health == 120);
+    CHECK(s->Rollback()->game.WormByIdx(1)->settings->health == 80);
+  }
+}
+
 // Only the top UI state is updated, so the picker has to keep the session
 // alive itself or the peer times out while the host browses.
 TEST_CASE("Level picker keeps the rematch session serviced", "[session]") {
@@ -409,8 +430,8 @@ TEST_CASE("Level picker keeps the rematch session serviced", "[session]") {
   gfx.common.reset();
 }
 
-TEST_CASE("NetTransport protocol version is 8 for anim blob", "[session][anim-layer]") {
-  CHECK(NetTransport::kProtocolVersion == 8);
+TEST_CASE("NetTransport protocol version is 9 for player health", "[session][anim-layer]") {
+  CHECK(NetTransport::kProtocolVersion == 9);
 }
 
 TEST_CASE("level blob round-trip preserves anim layer", "[session][anim-layer]") {

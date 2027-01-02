@@ -28,10 +28,11 @@ struct NetTransport {
   //     (previously 6-bit VGA values).
   // v7: level map blob includes display layer (display_data/display_valid).
   // v8: level map blob includes anim layer (argb_ramps/display_anim).
-  static constexpr uint8_t kProtocolVersion = 8;
+  // v9: PlayerInfo carries the worm's starting health.
+  static constexpr uint8_t kProtocolVersion = 9;
 
   // Wire sizes for hand-serialized structs (no compiler padding).
-  static constexpr size_t kPlayerInfoWireSize = 5 * 4 + 4 + 3 * 4 + 24;
+  static constexpr size_t kPlayerInfoWireSize = 5 * 4 + 4 + 3 * 4 + 4 + 24;
   static constexpr size_t kMatchSettingsWireSize = 4 * 7 + 1 + 40 * 4 + 3 + 4 * 3;
 
   // Packet types
@@ -67,6 +68,7 @@ struct NetTransport {
     uint32_t weapons[5];
     int32_t color;
     int32_t rgb[3];
+    int32_t health;
     char name[24];
   };
 
