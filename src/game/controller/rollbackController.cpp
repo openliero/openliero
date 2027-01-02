@@ -277,6 +277,25 @@ int32_t RollbackController::ReceivedThrough() const {
   return through;
 }
 
+bool RollbackController::TooFarAhead() const {
+  // Disarmed until the first packet arrives.
+  if (lastKnownRemoteFrame_ < 0) {
+    return false;
+  }
+  int32_t const kLocalLead = static_cast<int32_t>(simFrame_) - lastKnownRemoteFrame_;
+  if (!inputAcksEnabled_ || frameAdvantageThreshold_ == INT32_MAX) {
+    return kLocalLead >= frameAdvantageThreshold_;
+  }
+  // What we know of the remote is one network trip old, so every peer looks
+  // ahead to itself by that much. The remote's view of us is equally old, and
+  // its ack tells us what that view is: we had sent inputs up to inputDelay_
+  // past our simFrame. Subtracting the two leads cancels the delay and leaves
+  // twice the real one.
+  int32_t const kRemoteViewOfUs = peerReceivedThrough_ - static_cast<int32_t>(inputDelay_);
+  int32_t const kRemoteLead = lastKnownRemoteFrame_ - kRemoteViewOfUs;
+  return kLocalLead - kRemoteLead >= 2 * kMaxFrameLead;
+}
+
 void RollbackController::AckLocalInputs(uint8_t generation, int32_t received_through) {
   // Ignore acknowledgements for inputs that were never sent.
   if (generation != generation_ || !lastSentFrameValid_ ||
@@ -1058,8 +1077,7 @@ void RollbackController::AdvanceWeaponSelection() {
   if (static_cast<int32_t>(simFrame_) - confirmedSimFrame_ > rollback::kMaxRollback) {
     return;
   }
-  if (lastKnownRemoteFrame_ >= 0 &&
-      static_cast<int32_t>(simFrame_) - lastKnownRemoteFrame_ >= frameAdvantageThreshold_) {
+  if (TooFarAhead()) {
     ++frameAdvantageStalls_;
     return;
   }
@@ -1253,11 +1271,9 @@ void RollbackController::AdvanceSimulation() {
   }
 
   // Frame-advantage stall: hold simFrame when too far ahead of the
-  // remote's last reported simFrame. The send above already ran, so the
-  // remote still hears from us this tick. -1 keeps this disarmed before
-  // any packet has arrived.
-  if (lastKnownRemoteFrame_ >= 0 &&
-      static_cast<int32_t>(simFrame_) - lastKnownRemoteFrame_ >= frameAdvantageThreshold_) {
+  // remote. The send above already ran, so the remote still hears from
+  // us this tick.
+  if (TooFarAhead()) {
     ++frameAdvantageStalls_;
     return;
   }

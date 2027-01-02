@@ -163,7 +163,16 @@ struct RollbackController : CommonController {
   // two independent 70 fps processes (lower values caused a ~25% stall
   // rate on a quiet loopback link) while still leaving 2 frames of headroom
   // before the kMaxRollback=7 stall fires.
+  //
+  // This counts network delay as being ahead, so it is only the fallback for
+  // when input acks are off. See TooFarAhead().
   static constexpr int32_t kFrameAdvantage = 5;
+
+  // With input acks on, the lead over the remote at which we stall, net of
+  // network delay. Small enough to spread rollbacks evenly between the peers,
+  // large enough to ride out jitter: at 2, a delay varying by 4 ticks made both
+  // peers stall about 2% of the time; at 3 neither does.
+  static constexpr int32_t kMaxFrameLead = 3;
 
   // Test hook: raises the threshold high enough that the stall never
   // fires, so tests exercising loss/reorder can freely run ahead.
@@ -313,6 +322,8 @@ struct RollbackController : CommonController {
   int32_t lastKnownRemoteFrame_ = -1;
   uint64_t frameAdvantageStalls_ = 0;
   int32_t frameAdvantageThreshold_ = kFrameAdvantage;
+  // Whether to hold the simulation this tick to let the remote catch up.
+  bool TooFarAhead() const;
 
   // 0 until the first WS→game transition increments it.
   uint8_t generation_ = 0;

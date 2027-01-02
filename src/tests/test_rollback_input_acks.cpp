@@ -49,12 +49,14 @@ struct AckedPair {
         if (drop && drop(tick, p, generation)) {
           return;
         }
-        in_flight[1 - p].push_back({.deliver_at = tick + 1,
-                                    .generation = generation,
-                                    .base_frame = base_frame,
-                                    .inputs = {inputs, inputs + count},
-                                    .local_frame = local_frame,
-                                    .ack = self.ReceivedThrough()});
+        in_flight[1 - p].push_back(
+            {.deliver_at = tick + latency[p] +
+                           (jitter > 0 ? static_cast<int>(jitter_rng() % (jitter + 1)) : 0),
+             .generation = generation,
+             .base_frame = base_frame,
+             .inputs = {inputs, inputs + count},
+             .local_frame = local_frame,
+             .ack = self.ReceivedThrough()});
       });
       self.SetChecksumCallback([this, p](uint8_t generation, uint32_t frame, uint32_t checksum) {
         checksums[p][{generation, frame}] = checksum;
@@ -71,6 +73,10 @@ struct AckedPair {
     peers[1]->SetLocalControlState(input_b);
     peers[0]->Process();
     peers[1]->Process();
+    Deliver();
+  }
+
+  void Deliver() {
     for (int p = 0; p < 2; ++p) {
       std::erase_if(in_flight[p], [&](Packet const& k) {
         if (k.deliver_at > tick) {
@@ -101,6 +107,9 @@ struct AckedPair {
   rollback_test::RollbackPair pair;
   RollbackController* peers[2];
   Drop drop;
+  int latency[2] = {1, 1};  // ticks, indexed by sender
+  int jitter = 0;           // extra random delay, 0..jitter ticks
+  Rand jitter_rng{1234};
   int tick = 0;
   std::vector<Packet> in_flight[2];
   std::map<std::pair<uint8_t, uint32_t>, uint32_t> checksums[2];
@@ -181,5 +190,60 @@ TEST_CASE("Losing the last weapon select packets does not strand a peer", "[roll
   CHECK(net.peers[0]->ConfirmedFrame() > 200);
   CHECK(net.peers[1]->State() == kStateGame);
   CHECK(net.peers[1]->ConfirmedFrame() > 200);
+  net.RequireSameTimeline();
+}
+
+// A steady connection must not cost any speed: latency alone does not mean a
+// peer is ahead. Prediction covers a one-way delay of kMaxRollback + delay.
+TEST_CASE("Match runs at full speed over a steady connection with latency", "[rollback][acks]") {
+  struct Link {
+    int a_to_b, b_to_a, jitter;
+  };
+  auto const kLink = GENERATE(Link{1, 1, 0}, Link{4, 4, 0}, Link{7, 7, 0}, Link{2, 7, 0},
+                              Link{7, 2, 0}, Link{4, 4, 2}, Link{2, 2, 4});
+  CAPTURE(kLink.a_to_b, kLink.b_to_a, kLink.jitter);
+
+  AckedPair net(/*skip_weapon_select=*/true, /*input_delay=*/1);
+  net.latency[0] = kLink.a_to_b;
+  net.latency[1] = kLink.b_to_a;
+  net.jitter = kLink.jitter;
+  Rand rng(3);
+  for (int i = 0; i < 1000; ++i) {
+    uint8_t const kA = RandomInput(rng);
+    net.Tick(kA, RandomInput(rng));
+  }
+
+  CHECK(net.peers[0]->CurrentFrame() >= 980);
+  CHECK(net.peers[1]->CurrentFrame() >= 980);
+  net.RequireSameTimeline();
+}
+
+// No two machines tick at exactly the same rate, and one may start late. The
+// one in front has to wait; the one behind must never be slowed down.
+TEST_CASE("The peer that is ahead waits for the other", "[rollback][acks]") {
+  int const kLatency = GENERATE(1, 4, 7);
+  CAPTURE(kLatency);
+
+  AckedPair net(/*skip_weapon_select=*/true, /*input_delay=*/1);
+  net.latency[0] = net.latency[1] = kLatency;
+  Rand rng(3);
+  int b_ticks = 0;
+  for (int i = 0; i < 2000; ++i) {
+    net.peers[0]->SetLocalControlState(RandomInput(rng));
+    net.peers[0]->Process();
+    // B starts 30 ticks late and runs 2% slower.
+    if (i >= 30 && i % 50 != 0) {
+      net.peers[1]->SetLocalControlState(RandomInput(rng));
+      net.peers[1]->Process();
+      ++b_ticks;
+    }
+    net.Deliver();
+  }
+
+  auto const kFrameA = static_cast<int>(net.peers[0]->CurrentFrame());
+  auto const kFrameB = static_cast<int>(net.peers[1]->CurrentFrame());
+  CHECK(kFrameB >= b_ticks - 10);
+  CHECK(kFrameA - kFrameB <= 4);
+  CHECK(kFrameA >= kFrameB);
   net.RequireSameTimeline();
 }
